@@ -7,7 +7,7 @@ from pulp import LpProblem, LpVariable, LpMinimize, lpSum, LpStatus, value
 # 1. ページ基本設定
 # --------------------------------------------------
 st.set_page_config(page_title="介護シフト自動作成アプリ", layout="wide")
-st.title("🏥 介護シフト自動作成アプリ（シンプル版）")
+st.title("🏥 介護シフト自動作成アプリ（希望優先版）")
 
 # --------------------------------------------------
 # 2. 基本設定（人数・年月）
@@ -47,7 +47,7 @@ work_shifts = ["早出", "日勤", "遅出", "夜勤"]
 # 3. スタッフの個別設定（働き方 ＆ 連勤上限）
 # --------------------------------------------------
 st.header("2. スタッフの個別設定（働き方・連勤上限）")
-st.caption("※ 夜勤専従1人、遅出パート1人、残りは通常スタッフとして設定してください。")
+st.caption("※ 夜勤専従1人、日勤専従1人、残りは通常スタッフとして設定してください。")
 
 work_types = {}
 staff_max_work = {}
@@ -65,7 +65,7 @@ for s in staff_list:
     with c2:
         staff_max_work[s] = st.number_input(
             f"最大連勤数 ({s})",
-            min_value=1, max_value=10, value=5,
+            min_value=1, max_value=10, value=3,
             key=f"mw_{s}"
         )
     
@@ -82,7 +82,7 @@ for s in staff_list:
 # 4. 1日の必要人数 ＆ 共通ルール
 # --------------------------------------------------
 st.header("3. 1日の必要人数 ＆ 共通ルール")
-st.caption("※ 早出・遅出・夜勤は1人基準で確保します（明けは夜勤の翌日に1人ずつ自動で入ります）。日勤は余り枠のため0でも1以上でもOKです（月曜日は出来るだけ1人以上配置します）。")
+st.caption("※ 早出・遅出・夜勤は1人基準で配置します（余分な早出2人にならないよう上限も1人に抑えます）。日勤は月曜日はできるだけ1人、他は余り枠です。")
 col_req1, col_req2, col_req3, col_req4 = st.columns(4)
 with col_req1:
     req_early = st.number_input("早出（人/日）", min_value=0, value=1)
@@ -97,7 +97,7 @@ col_r1, col_r2 = st.columns(2)
 with col_r1:
     target_off = st.number_input("月間公休数 (通常・日勤専従)", min_value=0, value=9)
 with col_r2:
-    max_night_normal = st.number_input("月間夜勤上限 (通常スタッフ)", min_value=0, value=4)
+    max_night_normal = st.number_input("月間夜勤上限 (通常スタッフ)", min_value=0, value=5)
 
 # --------------------------------------------------
 # 5. シフト別の組み合わせNGペアの設定（オプション）
@@ -127,7 +127,7 @@ with col_tp4:
 # 6. 勤務希望・希望休の入力
 # --------------------------------------------------
 st.header("5. 勤務希望（希望休・指定シフト）")
-st.caption("💡 セルをタップしていつでも書き換えられます。有休は勝手につきません。希望がある場所だけ『有』や『休』や『①〜⑤』を入力してください。")
+st.caption("💡 『①』『②』『③』『④』『⑤』『休』『有』（または「早出」「日勤」「遅出」「夜勤」「明け」「公休」「有休」）を入力してください。入力した場所は優先して反映します。")
 
 init_data = {col: [""] * len(staff_list) for col in col_date_labels}
 df_requests = st.data_editor(
@@ -149,6 +149,20 @@ if st.button("🚀 シフトを作成する", type="primary"):
         for s in staff_list for d in days for sh in all_shifts_with_paid
     }
 
+    # 希望入力を解析
+    symbol_to_name = {
+        "①": "早出", "②": "日勤", "③": "遅出",
+        "④": "夜勤", "⑤": "明け", "休": "公休", "有": "有休"
+    }
+    req_map = {}
+    for s in staff_list:
+        for i, d in enumerate(days):
+            col_label = col_date_labels[i]
+            raw_val = df_requests.loc[s, col_label]
+            val = "" if pd.isna(raw_val) else str(raw_val).strip()
+            mapped = symbol_to_name.get(val, val)
+            req_map[(s, d)] = mapped if mapped in all_shifts_with_paid else ""
+
     # 月曜日に日勤をできるだけ1人以上入れるための調整変数
     mon_day_shortage = {
         d: LpVariable(f"mon_day_shortage_{d}", lowBound=0, upBound=1, cat="Integer")
@@ -157,23 +171,27 @@ if st.button("🚀 シフトを作成する", type="primary"):
     for d in monday_days:
         model += lpSum([x[s, d, "日勤"] for s in staff_list]) + mon_day_shortage[d] >= 1
 
-    # 目的関数：月曜日の日勤不足（0人になること）をできるだけ減らす
-    model += lpSum([mon_day_shortage[d] * 100 for d in monday_days])
+    # 余分な早出（指定人数超え）や無駄な日勤のばらつきを抑える調整変数
+    extra_early = {
+        d: LpVariable(f"extra_early_{d}", lowBound=0, cat="Integer")
+        for d in days
+    }
+    for d in days:
+        if req_early > 0:
+            model += lpSum([x[s, d, "早出"] for s in staff_list]) - req_early <= extra_early[d]
+        else:
+            model += lpSum([x[s, d, "早出"] for s in staff_list]) <= extra_early[d]
 
-    # 通常スタッフの抽出
-    normal_staffs = [s for s in staff_list if work_types[s] == "通常"]
-
-    # 通常スタッフの早出・遅出回数を平均 ± 3 程度の範囲に収める制約（解なし防止）
-    if len(normal_staffs) > 0:
-        avg_early_target = (req_early * num_days) / max(len(normal_staffs), 1)
-        avg_late_target = (req_late * num_days) / max(len(normal_staffs), 1)
-
-        for s in normal_staffs:
-            model += lpSum([x[s, d, "早出"] for d in days]) >= max(0, int(avg_early_target - 3))
-            model += lpSum([x[s, d, "早出"] for d in days]) <= int(avg_early_target + 3)
-            
-            model += lpSum([x[s, d, "遅出"] for d in days]) >= max(0, int(avg_late_target - 3))
-            model += lpSum([x[s, d, "遅出"] for d in days]) <= int(avg_late_target + 3)
+    # 目的関数：
+    # 1. 月曜日の日勤不足を減らす（重み100）
+    # 2. 必要人数以上の余分な早出（2人目など）を減らす（重み20）
+    # 3. 非月曜日の余分な日勤を少し抑える（重み2）
+    non_monday_days = [d for d in days if d not in monday_days]
+    model += (
+        lpSum([mon_day_shortage[d] * 100 for d in monday_days])
+        + lpSum([extra_early[d] * 20 for d in days])
+        + lpSum([x[s, d, "日勤"] * 2 for s in staff_list for d in non_monday_days])
+    )
 
     for s in staff_list:
         w_type = work_types[s]
@@ -183,31 +201,23 @@ if st.button("🚀 シフトを作成する", type="primary"):
         for d in days:
             model += lpSum([x[s, d, sh] for sh in all_shifts_with_paid]) == 1
 
-        # ユーザー希望の反映
-        for i, d in enumerate(days):
-            col_label = col_date_labels[i]
-            raw_val = df_requests.loc[s, col_label]
-            val = "" if pd.isna(raw_val) else str(raw_val).strip()
-
-            if val in ["有休", "有"]:
+        # ユーザー希望の反映（入力されたシフトを確定）
+        for d in days:
+            target_sh = req_map[(s, d)]
+            if target_sh == "有休":
                 model += x[s, d, "有休"] == 1
             else:
                 model += x[s, d, "有休"] == 0
-
-            symbol_to_name = {
-                "①": "早出", "②": "日勤", "③": "遅出",
-                "④": "夜勤", "⑤": "明け", "休": "公休", "有": "有休"
-            }
-            target_shift_name = symbol_to_name.get(val, val)
-            if target_shift_name in all_shifts_with_paid:
-                model += x[s, d, target_shift_name] == 1
+                if target_sh in all_shifts_with_paid:
+                    model += x[s, d, target_sh] == 1
 
         # 働き方別の個別ルール
         if w_type == "夜勤専従":
             for d in days:
-                model += x[s, d, "早出"] == 0
-                model += x[s, d, "日勤"] == 0
-                model += x[s, d, "遅出"] == 0
+                if req_map[(s, d)] not in ["早出", "日勤", "遅出"]:
+                    model += x[s, d, "早出"] == 0
+                    model += x[s, d, "日勤"] == 0
+                    model += x[s, d, "遅出"] == 0
             target_n_count = night_exclusive_targets[s]
             model += lpSum([x[s, d, "夜勤"] for d in days]) == target_n_count
             model += lpSum([x[s, d, "公休"] for d in days]) == num_days - (
@@ -216,17 +226,19 @@ if st.button("🚀 シフトを作成する", type="primary"):
 
         elif w_type == "遅出パート（月7回以内）":
             for d in days:
-                model += x[s, d, "早出"] == 0
-                model += x[s, d, "日勤"] == 0
-                model += x[s, d, "夜勤"] == 0
-                model += x[s, d, "明け"] == 0
+                if req_map[(s, d)] not in ["早出", "日勤", "夜勤", "明け"]:
+                    model += x[s, d, "早出"] == 0
+                    model += x[s, d, "日勤"] == 0
+                    model += x[s, d, "夜勤"] == 0
+                    model += x[s, d, "明け"] == 0
             model += lpSum([x[s, d, "遅出"] for d in days]) <= 7
             model += lpSum([x[s, d, "公休"] for d in days]) == num_days - lpSum([x[s, d, "遅出"] for d in days])
 
         elif w_type == "日勤専従（夜勤不可）":
             for d in days:
-                model += x[s, d, "夜勤"] == 0
-                model += x[s, d, "明け"] == 0
+                if req_map[(s, d)] not in ["夜勤", "明け"]:
+                    model += x[s, d, "夜勤"] == 0
+                    model += x[s, d, "明け"] == 0
             model += lpSum([x[s, d, "公休"] for d in days]) == target_off
 
         else:  # 通常スタッフ
@@ -358,4 +370,4 @@ if st.button("🚀 シフトを作成する", type="primary"):
             st.dataframe(df_summary.set_index("スタッフ名"), use_container_width=True)
 
     else:
-        st.error("この条件では作成できませんでした。スタッフの人数、公休数、連勤上限、または希望休のバランスを確認してください。")
+        st.error("この条件では作成できませんでした。希望入力（特に連勤や夜勤明けの並び）と、公休数・連勤上限のバランスを確認してください。")
