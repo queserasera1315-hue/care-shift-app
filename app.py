@@ -7,7 +7,7 @@ from pulp import LpProblem, LpVariable, LpMinimize, lpSum, LpStatus, value
 # 1. ページ基本設定
 # --------------------------------------------------
 st.set_page_config(page_title="介護シフト自動作成アプリ", layout="wide")
-st.title("🏥 介護シフト自動作成アプリ（希望優先版）")
+st.title("🏥 介護シフト自動作成アプリ（希望固定版）")
 
 # --------------------------------------------------
 # 2. 基本設定（人数・年月）
@@ -82,7 +82,7 @@ for s in staff_list:
 # 4. 1日の必要人数 ＆ 共通ルール
 # --------------------------------------------------
 st.header("3. 1日の必要人数 ＆ 共通ルール")
-st.caption("※ 早出・遅出・夜勤は1人基準で配置します（余分な早出2人にならないよう上限も1人に抑えます）。日勤は月曜日はできるだけ1人、他は余り枠です。")
+st.caption("※ 早出・遅出・夜勤は1人基準で配置します（余分な早出2人にならないよう抑えます）。日勤は月曜日はできるだけ1人、他は余り枠です。")
 col_req1, col_req2, col_req3, col_req4 = st.columns(4)
 with col_req1:
     req_early = st.number_input("早出（人/日）", min_value=0, value=1)
@@ -124,10 +124,10 @@ with col_tp4:
     pair2_shift2 = st.selectbox("シフト2 (ペア2)", work_shifts, key="p2_sh2")
 
 # --------------------------------------------------
-# 6. 勤務希望・希望休の入力
+# 6. 勤務希望・希望休の入力（入力した場所は変更しない）
 # --------------------------------------------------
 st.header("5. 勤務希望（希望休・指定シフト）")
-st.caption("💡 『①』『②』『③』『④』『⑤』『休』『有』（または「早出」「日勤」「遅出」「夜勤」「明け」「公休」「有休」）を入力してください。入力した場所は優先して反映します。")
+st.caption("💡 ここで入力したシフト（『①〜⑤』『休』『有』など）は変更せずそのまま固定します。空欄のみ自動作成されます。")
 
 init_data = {col: [""] * len(staff_list) for col in col_date_labels}
 df_requests = st.data_editor(
@@ -149,19 +149,19 @@ if st.button("🚀 シフトを作成する", type="primary"):
         for s in staff_list for d in days for sh in all_shifts_with_paid
     }
 
-    # 希望入力を解析
+    # 希望入力を解析（入力されたセルは変更しない固定値として扱う）
     symbol_to_name = {
         "①": "早出", "②": "日勤", "③": "遅出",
         "④": "夜勤", "⑤": "明け", "休": "公休", "有": "有休"
     }
-    req_map = {}
+    fixed_requests = {}
     for s in staff_list:
         for i, d in enumerate(days):
             col_label = col_date_labels[i]
             raw_val = df_requests.loc[s, col_label]
             val = "" if pd.isna(raw_val) else str(raw_val).strip()
             mapped = symbol_to_name.get(val, val)
-            req_map[(s, d)] = mapped if mapped in all_shifts_with_paid else ""
+            fixed_requests[(s, d)] = mapped if mapped in all_shifts_with_paid else None
 
     # 月曜日に日勤をできるだけ1人以上入れるための調整変数
     mon_day_shortage = {
@@ -171,7 +171,7 @@ if st.button("🚀 シフトを作成する", type="primary"):
     for d in monday_days:
         model += lpSum([x[s, d, "日勤"] for s in staff_list]) + mon_day_shortage[d] >= 1
 
-    # 余分な早出（指定人数超え）や無駄な日勤のばらつきを抑える調整変数
+    # 余分な早出（指定人数超え）や非月曜日の余分な日勤を抑える調整変数
     extra_early = {
         d: LpVariable(f"extra_early_{d}", lowBound=0, cat="Integer")
         for d in days
@@ -182,10 +182,6 @@ if st.button("🚀 シフトを作成する", type="primary"):
         else:
             model += lpSum([x[s, d, "早出"] for s in staff_list]) <= extra_early[d]
 
-    # 目的関数：
-    # 1. 月曜日の日勤不足を減らす（重み100）
-    # 2. 必要人数以上の余分な早出（2人目など）を減らす（重み20）
-    # 3. 非月曜日の余分な日勤を少し抑える（重み2）
     non_monday_days = [d for d in days if d not in monday_days]
     model += (
         lpSum([mon_day_shortage[d] * 100 for d in monday_days])
@@ -201,22 +197,23 @@ if st.button("🚀 シフトを作成する", type="primary"):
         for d in days:
             model += lpSum([x[s, d, sh] for sh in all_shifts_with_paid]) == 1
 
-        # ユーザー希望の反映（入力されたシフトを確定）
+        # 希望入力の完全固定（入力された箇所は変更しない）
         for d in days:
-            target_sh = req_map[(s, d)]
-            if target_sh == "有休":
-                model += x[s, d, "有休"] == 1
+            req_sh = fixed_requests[(s, d)]
+            if req_sh is not None:
+                model += x[s, d, req_sh] == 1
             else:
+                # 希望欄が空欄の日には勝手に「有休」を入れない
                 model += x[s, d, "有休"] == 0
-                if target_sh in all_shifts_with_paid:
-                    model += x[s, d, target_sh] == 1
 
         # 働き方別の個別ルール
         if w_type == "夜勤専従":
             for d in days:
-                if req_map[(s, d)] not in ["早出", "日勤", "遅出"]:
+                if fixed_requests[(s, d)] != "早出":
                     model += x[s, d, "早出"] == 0
+                if fixed_requests[(s, d)] != "日勤":
                     model += x[s, d, "日勤"] == 0
+                if fixed_requests[(s, d)] != "遅出":
                     model += x[s, d, "遅出"] == 0
             target_n_count = night_exclusive_targets[s]
             model += lpSum([x[s, d, "夜勤"] for d in days]) == target_n_count
@@ -226,18 +223,22 @@ if st.button("🚀 シフトを作成する", type="primary"):
 
         elif w_type == "遅出パート（月7回以内）":
             for d in days:
-                if req_map[(s, d)] not in ["早出", "日勤", "夜勤", "明け"]:
+                if fixed_requests[(s, d)] != "早出":
                     model += x[s, d, "早出"] == 0
+                if fixed_requests[(s, d)] != "日勤":
                     model += x[s, d, "日勤"] == 0
+                if fixed_requests[(s, d)] != "夜勤":
                     model += x[s, d, "夜勤"] == 0
+                if fixed_requests[(s, d)] != "明け":
                     model += x[s, d, "明け"] == 0
             model += lpSum([x[s, d, "遅出"] for d in days]) <= 7
             model += lpSum([x[s, d, "公休"] for d in days]) == num_days - lpSum([x[s, d, "遅出"] for d in days])
 
         elif w_type == "日勤専従（夜勤不可）":
             for d in days:
-                if req_map[(s, d)] not in ["夜勤", "明け"]:
+                if fixed_requests[(s, d)] != "夜勤":
                     model += x[s, d, "夜勤"] == 0
+                if fixed_requests[(s, d)] != "明け":
                     model += x[s, d, "明け"] == 0
             model += lpSum([x[s, d, "公休"] for d in days]) == target_off
 
@@ -370,4 +371,4 @@ if st.button("🚀 シフトを作成する", type="primary"):
             st.dataframe(df_summary.set_index("スタッフ名"), use_container_width=True)
 
     else:
-        st.error("この条件では作成できませんでした。希望入力（特に連勤や夜勤明けの並び）と、公休数・連勤上限のバランスを確認してください。")
+        st.error("この条件では作成できませんでした。希望入力した箇所と、連勤上限・夜勤明け翌日の休み・公休数のバランスを確認してください。")
