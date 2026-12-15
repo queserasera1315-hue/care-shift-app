@@ -2,7 +2,6 @@ import streamlit as st
 import pandas as pd
 import datetime
 from pulp import LpProblem, LpVariable, LpMinimize, lpSum, LpStatus, value
-import io
 
 # --------------------------------------------------
 # 1. ページ基本設定
@@ -128,10 +127,13 @@ with col_tp4:
 # 6. 勤務希望・希望休の入力
 # --------------------------------------------------
 st.header("5. 勤務希望（希望休・指定シフト）")
-st.caption("💡 有休は勝手につきません。希望がある場所だけ『有』や『休』を入力してください。空欄は自動で公平に埋まります。")
+st.caption("💡 セルをタップしていつでも書き換えられます。有休は勝手につきません。希望がある場所だけ『有』や『休』や『①〜⑤』を入力してください。")
 
 init_data = {col: [""] * len(staff_list) for col in col_date_labels}
-df_requests = st.data_editor(pd.DataFrame(init_data, index=staff_list), key=f"req_table_{num_staff}")
+df_requests = st.data_editor(
+    pd.DataFrame(init_data, index=staff_list),
+    key=f"req_table_{year}_{month}_{num_staff}"
+)
 
 # --------------------------------------------------
 # 7. シフト自動生成実行
@@ -157,7 +159,7 @@ if st.button("🚀 シフトを作成する", type="primary"):
     # 通常スタッフの抽出
     normal_staffs = [s for s in staff_list if work_types[s] == "通常"]
 
-    # 通常スタッフの早出・遅出回数を平均 ± 2 程度の範囲に収める制約（余裕を持たせて解なしを防止）
+    # 通常スタッフの早出・遅出回数を平均 ± 3 程度の範囲に収める制約（解なし防止）
     if len(normal_staffs) > 0:
         avg_early_target = (req_early * num_days) / max(len(normal_staffs), 1)
         avg_late_target = (req_late * num_days) / max(len(normal_staffs), 1)
@@ -180,13 +182,18 @@ if st.button("🚀 シフトを作成する", type="primary"):
         # ユーザー希望の反映
         for i, d in enumerate(days):
             col_label = col_date_labels[i]
-            val = str(df_requests.loc[s, col_label]).strip()
-            if val == "有休" or val == "有":
+            raw_val = df_requests.loc[s, col_label]
+            val = "" if pd.isna(raw_val) else str(raw_val).strip()
+
+            if val in ["有休", "有"]:
                 model += x[s, d, "有休"] == 1
             else:
                 model += x[s, d, "有休"] == 0
 
-            symbol_to_name = {"①": "早出", "②": "日勤", "③": "遅出", "④": "夜勤", "⑤": "明け", "休": "公休", "有": "有休"}
+            symbol_to_name = {
+                "①": "早出", "②": "日勤", "③": "遅出",
+                "④": "夜勤", "⑤": "明け", "休": "公休", "有": "有休"
+            }
             target_shift_name = symbol_to_name.get(val, val)
             if target_shift_name in all_shifts_with_paid:
                 model += x[s, d, target_shift_name] == 1
@@ -199,7 +206,9 @@ if st.button("🚀 シフトを作成する", type="primary"):
                 model += x[s, d, "遅出"] == 0
             target_n_count = night_exclusive_targets[s]
             model += lpSum([x[s, d, "夜勤"] for d in days]) == target_n_count
-            model += lpSum([x[s, d, "公休"] for d in days]) == num_days - (lpSum([x[s, d, "夜勤"] for d in days]) + lpSum([x[s, d, "明け"] for d in days]))
+            model += lpSum([x[s, d, "公休"] for d in days]) == num_days - (
+                lpSum([x[s, d, "夜勤"] for d in days]) + lpSum([x[s, d, "明け"] for d in days])
+            )
 
         elif w_type == "遅出パート（月7回以内）":
             for d in days:
@@ -222,9 +231,11 @@ if st.button("🚀 シフトを作成する", type="primary"):
 
         # 最大連勤数の制限
         for d in range(1, num_days - s_max_work + 1):
-            work_sum = lpSum([x[s, d + i, sh] 
-                              for i in range(s_max_work + 1) 
-                              for sh in work_shifts])
+            work_sum = lpSum([
+                x[s, d + i, sh]
+                for i in range(s_max_work + 1)
+                for sh in work_shifts
+            ])
             model += work_sum <= s_max_work
 
         # 安全・健康管理ルール（夜勤セット ＆ 明け翌日の強制休み）
@@ -325,18 +336,6 @@ if st.button("🚀 シフトを作成する", type="primary"):
         with tab1:
             st.subheader("月間シフト一覧（記号表示 ＆ 集計付き）")
             st.dataframe(df_res, use_container_width=True)
-            
-            output = io.BytesIO()
-            with pd.ExcelWriter(output, engine='openpyxl') as writer:
-                df_res.to_excel(writer, sheet_name='シフト表')
-            output.seek(0)
-            
-            st.download_button(
-                label="📥 シフト表（記号・集計付き）をExcelでダウンロード",
-                data=output,
-                file_name=f"{year}年{month}月_シフト表.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-            )
 
         with tab2:
             st.subheader("📊 スタッフ別 月間回数詳細サマリー")
@@ -352,7 +351,4 @@ if st.button("🚀 シフトを作成する", type="primary"):
             cols_order = ["スタッフ名", "実出勤日数", "早出", "日勤", "遅出", "夜勤", "明け", "公休", "有休"]
             df_summary = df_summary[[c for c in cols_order if c in df_summary.columns]]
             
-            st.dataframe(df_summary.set_index("スタッフ名"), use_container_width=True)
-
-    else:
-        st.error("この条件では作成できませんでした。スタッフの人数、公休数、連勤上限、または希望休のバランスを確認してください。")
+            st.dataframe(df_summary.set
