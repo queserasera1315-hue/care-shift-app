@@ -7,7 +7,7 @@ from pulp import LpProblem, LpVariable, LpMinimize, lpSum, LpStatus, value
 # 1. ページ基本設定
 # --------------------------------------------------
 st.set_page_config(page_title="介護シフト自動作成アプリ", layout="wide")
-st.title("🏥 介護シフト自動作成アプリ（希望固定版）")
+st.title("🏥 介護シフト自動作成アプリ（日勤優先・遅出偏り抑制版）")
 
 # --------------------------------------------------
 # 2. 基本設定（人数・年月）
@@ -82,7 +82,7 @@ for s in staff_list:
 # 4. 1日の必要人数 ＆ 共通ルール
 # --------------------------------------------------
 st.header("3. 1日の必要人数 ＆ 共通ルール")
-st.caption("※ 早出・遅出・夜勤は1人基準で配置します（余分な早出2人にならないよう抑えます）。日勤は月曜日はできるだけ1人、他は余り枠です。")
+st.caption("※ 早出・遅出・夜勤は1人基準で配置し、余分な早出2人・遅出2人以上を抑えます。余った出勤枠は日勤に優先配分します。")
 col_req1, col_req2, col_req3, col_req4 = st.columns(4)
 with col_req1:
     req_early = st.number_input("早出（人/日）", min_value=0, value=1)
@@ -171,22 +171,28 @@ if st.button("🚀 シフトを作成する", type="primary"):
     for d in monday_days:
         model += lpSum([x[s, d, "日勤"] for s in staff_list]) + mon_day_shortage[d] >= 1
 
-    # 余分な早出（指定人数超え）や非月曜日の余分な日勤を抑える調整変数
+    # 余分な早出・余分な遅出（必要人数超え）を抑える調整変数
     extra_early = {
         d: LpVariable(f"extra_early_{d}", lowBound=0, cat="Integer")
         for d in days
     }
+    extra_late = {
+        d: LpVariable(f"extra_late_{d}", lowBound=0, cat="Integer")
+        for d in days
+    }
     for d in days:
-        if req_early > 0:
-            model += lpSum([x[s, d, "早出"] for s in staff_list]) - req_early <= extra_early[d]
-        else:
-            model += lpSum([x[s, d, "早出"] for s in staff_list]) <= extra_early[d]
+        model += lpSum([x[s, d, "早出"] for s in staff_list]) - req_early <= extra_early[d]
+        model += lpSum([x[s, d, "遅出"] for s in staff_list]) - req_late <= extra_late[d]
 
-    non_monday_days = [d for d in days if d not in monday_days]
+    # 目的関数：
+    # 1. 月曜日の日勤不足を減らす（重み120）
+    # 2. 余分な早出・余分な遅出（2人・3人など）を減らす（重み25）
+    # 3. 余った出勤枠は「日勤」に優先的に入れるため、日勤にはマイナス重みを付けて促す
     model += (
-        lpSum([mon_day_shortage[d] * 100 for d in monday_days])
-        + lpSum([extra_early[d] * 20 for d in days])
-        + lpSum([x[s, d, "日勤"] * 2 for s in staff_list for d in non_monday_days])
+        lpSum([mon_day_shortage[d] * 120 for d in monday_days])
+        + lpSum([extra_early[d] * 25 for d in days])
+        + lpSum([extra_late[d] * 25 for d in days])
+        - lpSum([x[s, d, "日勤"] * 5 for s in staff_list for d in days])
     )
 
     for s in staff_list:
@@ -203,7 +209,6 @@ if st.button("🚀 シフトを作成する", type="primary"):
             if req_sh is not None:
                 model += x[s, d, req_sh] == 1
             else:
-                # 希望欄が空欄の日には勝手に「有休」を入れない
                 model += x[s, d, "有休"] == 0
 
         # 働き方別の個別ルール
