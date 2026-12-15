@@ -34,6 +34,7 @@ else:
 
 days = list(range(1, num_days + 1))
 col_date_labels = [f"{d}日" for d in days]
+monday_days = [d for d in days if datetime.date(year, month, d).weekday() == 0]
 
 all_staff_pool = ["スタッフA", "スタッフB", "スタッフC", "スタッフD", "スタッフE", "スタッフF", "スタッフG", "スタッフH"]
 staff_list = all_staff_pool[:num_staff]
@@ -82,7 +83,7 @@ for s in staff_list:
 # 4. 1日の必要人数 ＆ 共通ルール
 # --------------------------------------------------
 st.header("3. 1日の必要人数 ＆ 共通ルール")
-st.caption("※ 早出・遅出・夜勤は1人基準で確保します（明けは夜勤の翌日に1人ずつ自動で入ります）。日勤は余り枠のため0でも1以上でもOKです。")
+st.caption("※ 早出・遅出・夜勤は1人基準で確保します（明けは夜勤の翌日に1人ずつ自動で入ります）。日勤は余り枠のため0でも1以上でもOKです（月曜日は出来るだけ1人以上配置します）。")
 col_req1, col_req2, col_req3, col_req4 = st.columns(4)
 with col_req1:
     req_early = st.number_input("早出（人/日）", min_value=0, value=1)
@@ -144,8 +145,14 @@ if st.button("🚀 シフトを作成する", type="primary"):
     x = {(s, d, sh): LpVariable(f"x_{s}_{d}_{sh}", cat="Binary") 
          for s in staff_list for d in days for sh in all_shifts_with_paid}
 
-    # 軽量な目的関数
-    model += 0
+    # 月曜日に日勤をできるだけ1人以上入れるための調整変数
+    mon_day_shortage = {d: LpVariable(f"mon_day_shortage_{d}", lowBound=0, upBound=1, cat="Integer")
+                        for d in monday_days}
+    for d in monday_days:
+        model += lpSum([x[s, d, "日勤"] for s in staff_list]) + mon_day_shortage[d] >= 1
+
+    # 目的関数：月曜日の日勤不足（0人になること）をできるだけ減らす
+    model += lpSum([mon_day_shortage[d] * 100 for d in monday_days])
 
     # 通常スタッフの抽出
     normal_staffs = [s for s in staff_list if work_types[s] == "通常"]
