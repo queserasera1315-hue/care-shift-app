@@ -144,12 +144,16 @@ if st.button("🚀 シフトを作成する", type="primary"):
     model = LpProblem("Care_Shift_Scheduling", LpMinimize)
     
     all_shifts_with_paid = shifts + ["有休"]
-    x = {(s, d, sh): LpVariable(f"x_{s}_{d}_{sh}", cat="Binary") 
-         for s in staff_list for d in days for sh in all_shifts_with_paid}
+    x = {
+        (s, d, sh): LpVariable(f"x_{s}_{d}_{sh}", cat="Binary")
+        for s in staff_list for d in days for sh in all_shifts_with_paid
+    }
 
     # 月曜日に日勤をできるだけ1人以上入れるための調整変数
-    mon_day_shortage = {d: LpVariable(f"mon_day_shortage_{d}", lowBound=0, upBound=1, cat="Integer")
-                        for d in monday_days}
+    mon_day_shortage = {
+        d: LpVariable(f"mon_day_shortage_{d}", lowBound=0, upBound=1, cat="Integer")
+        for d in monday_days
+    }
     for d in monday_days:
         model += lpSum([x[s, d, "日勤"] for s in staff_list]) + mon_day_shortage[d] >= 1
 
@@ -351,4 +355,7 @@ if st.button("🚀 シフトを作成する", type="primary"):
             cols_order = ["スタッフ名", "実出勤日数", "早出", "日勤", "遅出", "夜勤", "明け", "公休", "有休"]
             df_summary = df_summary[[c for c in cols_order if c in df_summary.columns]]
             
-            st.dataframe(df_summary.set
+            st.dataframe(df_summary.set_index("スタッフ名"), use_container_width=True)
+
+    else:
+        st.error("この条件では作成できませんでした。スタッフの人数、公休数、連勤上限、または希望休のバランスを確認してください。")
