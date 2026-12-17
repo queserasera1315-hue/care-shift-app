@@ -7,7 +7,7 @@ from pulp import LpProblem, LpVariable, LpMinimize, lpSum, LpStatus, value
 # 1. ページ基本設定
 # --------------------------------------------------
 st.set_page_config(page_title="介護シフト自動作成アプリ", layout="wide")
-st.title("🏥 介護シフト自動作成アプリ（2連休・希望者限定版）")
+st.title("🏥 介護シフト自動作成アプリ（2連休・希望者1回優先版）")
 
 # --------------------------------------------------
 # 2. 基本設定（人数・年月）
@@ -47,7 +47,7 @@ work_shifts = ["早出", "日勤", "遅出", "夜勤"]
 # 3. スタッフの個別設定（働き方 ＆ 連勤上限 ＆ 2連休希望）
 # --------------------------------------------------
 st.header("2. スタッフの個別設定（働き方・連勤上限・2連休希望）")
-st.caption("※ 夜勤専従1人、日勤専従1人、残りは通常スタッフとして設定してください。2連休はチェックを入れた人のみに優先作成します。")
+st.caption("※ 夜勤専従1人、日勤専従1人、残りは通常スタッフとして設定してください。2連休希望にチェックを入れると、月1回分の2連休を優先作成します。")
 
 work_types = {}
 staff_max_work = {}
@@ -215,10 +215,14 @@ if st.button("🚀 シフトを作成する", type="primary"):
         for d in days[:-1]:
             model += x[s, d, "早出"] + x[s, d + 1, "早出"] - 1 <= consec_early[(s, d)]
 
-    # 2連休（希望した人のみに優先作成）の判定変数
+    # 2連休（希望した人のみに月1回分を優先作成）の判定変数
     two_day_off = {
         (s, d): LpVariable(f"two_day_off_{s}_{d}", lowBound=0, upBound=1, cat="Integer")
         for s in staff_list if want_two_day_off[s] for d in days[:-1]
+    }
+    one_two_off_cap = {
+        s: LpVariable(f"one_two_off_cap_{s}", lowBound=0, upBound=1, cat="Integer")
+        for s in staff_list if want_two_day_off[s]
     }
     for s in staff_list:
         if want_two_day_off[s]:
@@ -227,6 +231,8 @@ if st.button("🚀 シフトを作成する", type="primary"):
                 off_next = x[s, d + 1, "公休"] + x[s, d + 1, "有休"]
                 model += two_day_off[(s, d)] <= off_d
                 model += two_day_off[(s, d)] <= off_next
+            # 2連休が何日分できても、優遇対象は「月1回分（上限1）」に抑える
+            model += one_two_off_cap[s] <= lpSum([two_day_off[(s, d)] for d in days[:-1]])
 
     # 月曜日に日勤をできるだけ1人以上入れるための調整変数
     mon_day_shortage = {
@@ -267,10 +273,10 @@ if st.button("🚀 シフトを作成する", type="primary"):
             for s in day_only_staffs for d in days
         ])
 
-    # 2連休希望にチェックを入れた人のみ2連休を優先
+    # 2連休希望にチェックを入れた人のみ、月1回分の2連休を優先
     two_off_bonus = lpSum([
-        two_day_off[(s, d)] * 25
-        for s in staff_list if want_two_day_off[s] for d in days[:-1]
+        one_two_off_cap[s] * 30
+        for s in staff_list if want_two_day_off[s]
     ])
 
     model += (
