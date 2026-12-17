@@ -7,7 +7,7 @@ from pulp import LpProblem, LpVariable, LpMinimize, lpSum, LpStatus, value
 # 1. ページ基本設定
 # --------------------------------------------------
 st.set_page_config(page_title="介護シフト自動作成アプリ", layout="wide")
-st.title("🏥 介護シフト自動作成アプリ（最終日夜勤抑制版）")
+st.title("🏥 介護シフト自動作成アプリ（早出連続・偏り抑制版）")
 
 # --------------------------------------------------
 # 2. 基本設定（人数・年月）
@@ -82,7 +82,7 @@ for s in staff_list:
 # 4. 1日の必要人数 ＆ 共通ルール
 # --------------------------------------------------
 st.header("3. 1日の必要人数 ＆ 共通ルール")
-st.caption("※ 最終日の夜勤は最大1人まで、日勤も最大1人まで（月曜日は1人優先）。通常と日勤専従の早出・遅出は満遍なく、通常夜勤は均等に配分します。")
+st.caption("※ 早出の連続・偏りを抑え、最終日の夜勤と日勤は最大1人まで（月曜日は日勤1人優先）。通常と日勤専従の早出・遅出は満遍なく配分します。")
 col_req1, col_req2, col_req3, col_req4 = st.columns(4)
 with col_req1:
     req_early = st.number_input("早出（人/日）", min_value=0, value=1)
@@ -197,6 +197,15 @@ if st.button("🚀 シフトを作成する", type="primary"):
                 model += l_sum <= max_late_el
                 model += l_sum >= min_late_el
 
+    # 早出の連続（d と d+1 で続けて早出）をできるだけ減らす調整変数
+    consec_early = {
+        (s, d): LpVariable(f"consec_early_{s}_{d}", lowBound=0, upBound=1, cat="Integer")
+        for s in staff_list for d in days[:-1]
+    }
+    for s in staff_list:
+        for d in days[:-1]:
+            model += x[s, d, "早出"] + x[s, d + 1, "早出"] - 1 <= consec_early[(s, d)]
+
     # 月曜日に日勤をできるだけ1人以上入れるための調整変数
     mon_day_shortage = {
         d: LpVariable(f"mon_day_shortage_{d}", lowBound=0, upBound=1, cat="Integer")
@@ -227,7 +236,7 @@ if st.button("🚀 シフトを作成する", type="primary"):
     if len(normal_staffs) > 1:
         fairness_penalty += (max_night_n - min_night_n) * 40
     if len(el_fair_staffs) > 1:
-        fairness_penalty += (max_early_el - min_early_el) * 25 + (max_late_el - min_late_el) * 25
+        fairness_penalty += (max_early_el - min_early_el) * 35 + (max_late_el - min_late_el) * 25
 
     day_only_bonus = 0
     if len(day_only_staffs) > 0:
@@ -241,6 +250,7 @@ if st.button("🚀 シフトを作成する", type="primary"):
         + lpSum([extra_early[d] * 30 for d in days])
         + lpSum([extra_late[d] * 30 for d in days])
         + lpSum([extra_night[d] * 35 for d in days])
+        + lpSum([consec_early[(s, d)] * 25 for s in staff_list for d in days[:-1]])
         + fairness_penalty
         + day_only_bonus
         - lpSum([x[s, d, "日勤"] * 5 for s in staff_list for d in days])
@@ -438,4 +448,4 @@ if st.button("🚀 シフトを作成する", type="primary"):
             st.dataframe(df_summary.set_index("スタッフ名"), use_container_width=True)
 
     else:
-        st.error("この条件では作成できませんでした。最終日の夜勤制限や希望入力、連勤上限・公休数のバランスを確認してください。")
+        st.error("この条件では作成できませんでした。希望入力した箇所と、連勤上限・夜勤明け翌日の休み・公休数のバランスを確認してください。")
