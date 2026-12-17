@@ -7,7 +7,7 @@ from pulp import LpProblem, LpVariable, LpMinimize, lpSum, LpStatus, value
 # 1. ページ基本設定
 # --------------------------------------------------
 st.set_page_config(page_title="介護シフト自動作成アプリ", layout="wide")
-st.title("🏥 介護シフト自動作成アプリ（日勤優先・遅出偏り抑制版）")
+st.title("🏥 介護シフト自動作成アプリ（均等化・希望固定版）")
 
 # --------------------------------------------------
 # 2. 基本設定（人数・年月）
@@ -82,7 +82,7 @@ for s in staff_list:
 # 4. 1日の必要人数 ＆ 共通ルール
 # --------------------------------------------------
 st.header("3. 1日の必要人数 ＆ 共通ルール")
-st.caption("※ 早出・遅出・夜勤は1人基準で配置し、余分な早出2人・遅出2人以上を抑えます。余った出勤枠は日勤に優先配分します。")
+st.caption("※ 通常スタッフ間で夜勤・早出・遅出の回数が偏らないよう満遍なく配分します。余った出勤枠は日勤に優先配分します。")
 col_req1, col_req2, col_req3, col_req4 = st.columns(4)
 with col_req1:
     req_early = st.number_input("早出（人/日）", min_value=0, value=1)
@@ -127,7 +127,7 @@ with col_tp4:
 # 6. 勤務希望・希望休の入力（入力した場所は変更しない）
 # --------------------------------------------------
 st.header("5. 勤務希望（希望休・指定シフト）")
-st.caption("💡 ここで入力したシフト（『①〜⑤』『休』『有』など）は変更せずそのまま固定します。空欄のみ自動作成されます。")
+st.caption("💡 入力後は別のセルか表の外をタップして確定させてから『シフトを作成する』を押してください。")
 
 init_data = {col: [""] * len(staff_list) for col in col_date_labels}
 df_requests = st.data_editor(
@@ -163,6 +163,29 @@ if st.button("🚀 シフトを作成する", type="primary"):
             mapped = symbol_to_name.get(val, val)
             fixed_requests[(s, d)] = mapped if mapped in all_shifts_with_paid else None
 
+    # 通常スタッフ同士の「夜勤・早出・遅出」回数差を縮めるための変数
+    normal_staffs = [s for s in staff_list if work_types[s] == "通常"]
+    
+    max_night_n = LpVariable("max_night_n", lowBound=0, cat="Integer")
+    min_night_n = LpVariable("min_night_n", lowBound=0, cat="Integer")
+    max_early_n = LpVariable("max_early_n", lowBound=0, cat="Integer")
+    min_early_n = LpVariable("min_early_n", lowBound=0, cat="Integer")
+    max_late_n = LpVariable("max_late_n", lowBound=0, cat="Integer")
+    min_late_n = LpVariable("min_late_n", lowBound=0, cat="Integer")
+
+    if len(normal_staffs) > 1:
+        for s in normal_staffs:
+            n_sum = lpSum([x[s, d, "夜勤"] for d in days])
+            e_sum = lpSum([x[s, d, "早出"] for d in days])
+            l_sum = lpSum([x[s, d, "遅出"] for d in days])
+
+            model += n_sum <= max_night_n
+            model += n_sum >= min_night_n
+            model += e_sum <= max_early_n
+            model += e_sum >= min_early_n
+            model += l_sum <= max_late_n
+            model += l_sum >= min_late_n
+
     # 月曜日に日勤をできるだけ1人以上入れるための調整変数
     mon_day_shortage = {
         d: LpVariable(f"mon_day_shortage_{d}", lowBound=0, upBound=1, cat="Integer")
@@ -186,12 +209,22 @@ if st.button("🚀 シフトを作成する", type="primary"):
 
     # 目的関数：
     # 1. 月曜日の日勤不足を減らす（重み120）
-    # 2. 余分な早出・余分な遅出（2人・3人など）を減らす（重み25）
-    # 3. 余った出勤枠は「日勤」に優先的に入れるため、日勤にはマイナス重みを付けて促す
+    # 2. 余分な早出・余分な遅出（2人・3人など）を減らす（重み30）
+    # 3. 通常スタッフ間の「夜勤・早出・遅出」の回数差を小さくする（夜勤40、早出20、遅出20）
+    # 4. 余った出勤枠は「日勤」に優先的に入れる（マイナス重み5）
+    fairness_penalty = 0
+    if len(normal_staffs) > 1:
+        fairness_penalty = (
+            (max_night_n - min_night_n) * 40
+            + (max_early_n - min_early_n) * 20
+            + (max_late_n - min_late_n) * 20
+        )
+
     model += (
         lpSum([mon_day_shortage[d] * 120 for d in monday_days])
-        + lpSum([extra_early[d] * 25 for d in days])
-        + lpSum([extra_late[d] * 25 for d in days])
+        + lpSum([extra_early[d] * 30 for d in days])
+        + lpSum([extra_late[d] * 30 for d in days])
+        + fairness_penalty
         - lpSum([x[s, d, "日勤"] * 5 for s in staff_list for d in days])
     )
 
