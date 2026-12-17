@@ -7,7 +7,7 @@ from pulp import LpProblem, LpVariable, LpMinimize, lpSum, LpStatus, value
 # 1. ページ基本設定
 # --------------------------------------------------
 st.set_page_config(page_title="介護シフト自動作成アプリ", layout="wide")
-st.title("🏥 介護シフト自動作成アプリ（早出連続・偏り抑制版）")
+st.title("🏥 介護シフト自動作成アプリ（2連休個別指定版）")
 
 # --------------------------------------------------
 # 2. 基本設定（人数・年月）
@@ -44,18 +44,19 @@ shifts = ["早出", "日勤", "遅出", "夜勤", "明け", "公休"]
 work_shifts = ["早出", "日勤", "遅出", "夜勤"]
 
 # --------------------------------------------------
-# 3. スタッフの個別設定（働き方 ＆ 連勤上限）
+# 3. スタッフの個別設定（働き方 ＆ 連勤上限 ＆ 2連休希望）
 # --------------------------------------------------
-st.header("2. スタッフの個別設定（働き方・連勤上限）")
-st.caption("※ 夜勤専従1人、日勤専従1人、残りは通常スタッフとして設定してください。")
+st.header("2. スタッフの個別設定（働き方・連勤上限・2連休希望）")
+st.caption("※ 夜勤専従1人、日勤専従1人、残りは通常スタッフとして設定してください。2連休がほしい人がいる場合はチェックを入れてください。")
 
 work_types = {}
 staff_max_work = {}
 night_exclusive_targets = {}
+want_two_day_off = {}
 
 for s in staff_list:
     st.markdown(f"**👤 {s}**")
-    c1, c2 = st.columns(2)
+    c1, c2, c3 = st.columns([2, 2, 2])
     with c1:
         work_types[s] = st.selectbox(
             f"勤務区分 ({s})",
@@ -67,6 +68,14 @@ for s in staff_list:
             f"最大連勤数 ({s})",
             min_value=1, max_value=10, value=3,
             key=f"mw_{s}"
+        )
+    with c3:
+        st.write("")
+        st.write("")
+        want_two_day_off[s] = st.checkbox(
+            f"2連休希望（月1回以上）({s})",
+            value=False,
+            key=f"two_off_{s}"
         )
     
     if work_types[s] == "夜勤専従":
@@ -206,6 +215,22 @@ if st.button("🚀 シフトを作成する", type="primary"):
         for d in days[:-1]:
             model += x[s, d, "早出"] + x[s, d + 1, "早出"] - 1 <= consec_early[(s, d)]
 
+    # 2連休（d と d+1 の両方が公休または有休）の判定変数
+    two_day_off = {
+        (s, d): LpVariable(f"two_day_off_{s}_{d}", lowBound=0, upBound=1, cat="Integer")
+        for s in staff_list for d in days[:-1]
+    }
+    for s in staff_list:
+        for d in days[:-1]:
+            off_d = x[s, d, "公休"] + x[s, d, "有休"]
+            off_next = x[s, d + 1, "公休"] + x[s, d + 1, "有休"]
+            model += two_day_off[(s, d)] <= off_d
+            model += two_day_off[(s, d)] <= off_next
+
+        # 2連休希望にチェックが入っているスタッフは月1回以上の2連休を確保
+        if want_two_day_off[s]:
+            model += lpSum([two_day_off[(s, d)] for d in days[:-1]]) >= 1
+
     # 月曜日に日勤をできるだけ1人以上入れるための調整変数
     mon_day_shortage = {
         d: LpVariable(f"mon_day_shortage_{d}", lowBound=0, upBound=1, cat="Integer")
@@ -251,6 +276,7 @@ if st.button("🚀 シフトを作成する", type="primary"):
         + lpSum([extra_late[d] * 30 for d in days])
         + lpSum([extra_night[d] * 35 for d in days])
         + lpSum([consec_early[(s, d)] * 25 for s in staff_list for d in days[:-1]])
+        - lpSum([two_day_off[(s, d)] * 8 for s in staff_list for d in days[:-1]])
         + fairness_penalty
         + day_only_bonus
         - lpSum([x[s, d, "日勤"] * 5 for s in staff_list for d in days])
@@ -448,4 +474,4 @@ if st.button("🚀 シフトを作成する", type="primary"):
             st.dataframe(df_summary.set_index("スタッフ名"), use_container_width=True)
 
     else:
-        st.error("この条件では作成できませんでした。希望入力した箇所と、連勤上限・夜勤明け翌日の休み・公休数のバランスを確認してください。")
+        st.error("この条件では作成できませんでした。2連休希望や希望入力した箇所、連勤上限・公休数のバランスを確認してください。")
